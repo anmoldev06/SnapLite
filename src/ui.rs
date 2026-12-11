@@ -31,12 +31,12 @@ pub fn theme_palette(mode: ThemeMode) -> ThemePalette {
             accent: Color::rgb(74, 139, 255),
         },
         ThemeMode::Light => ThemePalette {
-            bg: Color::rgba(248, 249, 252, 242),
-            bg_hover: Color::rgba(229, 233, 242, 248),
+            bg: Color::rgba(255, 255, 255, 250),
+            bg_hover: Color::rgba(235, 239, 246, 255),
             bg_active: Color::rgba(46, 114, 245, 255),
-            border: Color::rgba(205, 211, 224, 255),
-            text: Color::rgb(24, 27, 34),
-            muted: Color::rgb(102, 110, 125),
+            border: Color::rgba(214, 219, 230, 255),
+            text: Color::rgb(26, 30, 38),
+            muted: Color::rgb(112, 120, 136),
             accent: Color::rgb(46, 114, 245),
         },
     }

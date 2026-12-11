@@ -145,14 +145,18 @@ unsafe fn run_win32_tray_loop() {
         VK_SNAPSHOT.0 as u32,
     );
 
-    // Add system tray icon.
+    // Add system tray icon (load embedded SnapLite icon resource ID 1, fallback to default).
+    let app_icon = LoadIconW(hinst, windows::core::PCWSTR(1 as *const u16))
+        .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+        .unwrap_or(HICON::default());
+
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY_ICON,
-        hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or(HICON::default()),
+        hIcon: app_icon,
         ..Default::default()
     };
     let tip: Vec<u16> = "SnapLite — Press PrintScreen to capture"

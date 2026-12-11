@@ -69,7 +69,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::Light,
             default_format: ImageFormat::Png,
             jpg_quality: 92,
             auto_save_dir: default_pictures_dir(),

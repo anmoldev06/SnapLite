@@ -1,5 +1,7 @@
 <div align="center">
 
+  <img src="assets/logo.png" alt="SnapLite Logo" width="140" />
+
   # SnapLite
 
   **Ultra-Lightweight Native Windows Screenshot & Annotation Tool in Rust**  
