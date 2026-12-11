@@ -1,0 +1,6 @@
+/target/
+**/*.rs.bk
+*.pdb
+snaplite.ini
+.DS_Store
+Thumbs.db
