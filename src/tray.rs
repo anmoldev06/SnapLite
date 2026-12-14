@@ -3,24 +3,29 @@
 //! wakes the main `winit` event loop via `EventLoopProxy<AppCommand>`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, VK_SNAPSHOT,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SNAPSHOT,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, HICON, IDI_APPLICATION, MF_SEPARATOR,
-    MF_STRING, MSG, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AppendMenuW, CallNextHookEx, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW,
+    LookupIconIdFromDirectoryEx, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+    SetWindowsHookExW, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, CW_USEDEFAULT,
+    HICON, HHOOK, IDI_APPLICATION, KBDLLHOOKSTRUCT, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG,
+    SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_DESTROY,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use winit::event_loop::EventLoopProxy;
 
@@ -58,6 +63,19 @@ const CMD_EXIT: usize = 1007;
 
 static PROXY: OnceLock<EventLoopProxy<AppCommand>> = OnceLock::new();
 static DELAY_SECS: OnceLock<u32> = OnceLock::new();
+static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn try_acquire_hotkey_debounce() -> bool {
+    let now = unsafe { GetTickCount64() };
+    let prev = LAST_TRIGGER_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < 250 {
+        return false;
+    }
+    LAST_TRIGGER_MS
+        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+}
 
 pub fn start_tray_and_hotkeys(proxy: EventLoopProxy<AppCommand>, delay_seconds: u32) {
     let _ = PROXY.set(proxy);
@@ -124,7 +142,8 @@ unsafe fn run_win32_tray_loop() {
         return;
     }
 
-    // Register global hotkeys.
+    // Register global hotkeys AND always install WH_KEYBOARD_LL for maximum reliability
+    // (covers cases where OS Snipping Tool or another app intercepts VK_SNAPSHOT).
     let _ = RegisterHotKey(hwnd, HK_REGION, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32);
     let _ = RegisterHotKey(
         hwnd,
@@ -145,10 +164,14 @@ unsafe fn run_win32_tray_loop() {
         VK_SNAPSHOT.0 as u32,
     );
 
-    // Add system tray icon (load embedded SnapLite icon resource ID 1, fallback to default).
+    let ll_hook: Option<HHOOK> =
+        SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hinst, 0).ok();
+
+    // Add system tray icon: try PE resource ID 1, then embedded app.ico bytes, then default.
     let app_icon = LoadIconW(hinst, windows::core::PCWSTR(1 as *const u16))
-        .or_else(|_| LoadIconW(None, IDI_APPLICATION))
-        .unwrap_or(HICON::default());
+        .ok()
+        .or_else(|| load_embedded_ico())
+        .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or(HICON::default()));
 
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -172,11 +195,41 @@ unsafe fn run_win32_tray_loop() {
         DispatchMessageW(&msg);
     }
 
+    if let Some(h) = ll_hook {
+        let _ = UnhookWindowsHookEx(h);
+    }
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
     let _ = UnregisterHotKey(hwnd, HK_REGION);
     let _ = UnregisterHotKey(hwnd, HK_FULLSCREEN);
     let _ = UnregisterHotKey(hwnd, HK_WINDOW);
     let _ = UnregisterHotKey(hwnd, HK_DELAYED);
+}
+
+unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        if kb.vkCode == VK_SNAPSHOT.0 as u32 {
+            if try_acquire_hotkey_debounce() {
+                let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+                let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
+                let alt = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+                if let Some(proxy) = PROXY.get() {
+                    if ctrl && shift {
+                        let d = *DELAY_SECS.get().unwrap_or(&3);
+                        let _ = proxy.send_event(AppCommand::StartDelayedCapture(d));
+                    } else if ctrl {
+                        let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Fullscreen));
+                    } else if alt {
+                        let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::ActiveWindow));
+                    } else {
+                        let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Region));
+                    }
+                }
+            }
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
 }
 
 unsafe extern "system" fn tray_wnd_proc(
@@ -187,22 +240,24 @@ unsafe extern "system" fn tray_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_HOTKEY => {
-            if let Some(proxy) = PROXY.get() {
-                match wparam.0 as i32 {
-                    HK_REGION => {
-                        let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Region));
+            if try_acquire_hotkey_debounce() {
+                if let Some(proxy) = PROXY.get() {
+                    match wparam.0 as i32 {
+                        HK_REGION => {
+                            let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Region));
+                        }
+                        HK_FULLSCREEN => {
+                            let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Fullscreen));
+                        }
+                        HK_WINDOW => {
+                            let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::ActiveWindow));
+                        }
+                        HK_DELAYED => {
+                            let d = *DELAY_SECS.get().unwrap_or(&3);
+                            let _ = proxy.send_event(AppCommand::StartDelayedCapture(d));
+                        }
+                        _ => {}
                     }
-                    HK_FULLSCREEN => {
-                        let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Fullscreen));
-                    }
-                    HK_WINDOW => {
-                        let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::ActiveWindow));
-                    }
-                    HK_DELAYED => {
-                        let d = *DELAY_SECS.get().unwrap_or(&3);
-                        let _ = proxy.send_event(AppCommand::StartDelayedCapture(d));
-                    }
-                    _ => {}
                 }
             }
             LRESULT(0)
@@ -256,6 +311,16 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn load_embedded_ico() -> Option<HICON> {
+    static ICO_BYTES: &[u8] = include_bytes!("../assets/app.ico");
+    let offset = LookupIconIdFromDirectoryEx(ICO_BYTES.as_ptr(), true, 32, 32, LR_DEFAULTCOLOR);
+    if offset <= 0 || (offset as usize) >= ICO_BYTES.len() {
+        return None;
+    }
+    let slice = &ICO_BYTES[offset as usize..];
+    CreateIconFromResourceEx(slice, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR).ok()
 }
 
 unsafe fn show_tray_menu(hwnd: HWND) {

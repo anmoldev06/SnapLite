@@ -25,9 +25,13 @@ use ui::{
     layout_toolbar, selection_handles, theme_palette, ToolbarAction, ToolbarButton,
 };
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -81,6 +85,7 @@ struct OverlaySession {
     toast: Option<(String, Instant)>,
     last_saved_path: Option<PathBuf>,
     in_modal_dialog: bool,
+    has_received_focus: bool,
     needs_redraw: bool,
 }
 
@@ -156,6 +161,7 @@ impl OverlaySession {
         };
 
         window.set_cursor(CursorIcon::Crosshair);
+        force_focus_hwnd(hwnd);
         let _ = window.focus_window();
 
         Ok(Self {
@@ -184,6 +190,7 @@ impl OverlaySession {
             toast: None,
             last_saved_path: None,
             in_modal_dialog: false,
+            has_received_focus: false,
             needs_redraw: true,
         })
     }
@@ -491,9 +498,12 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
         }
 
         match event {
+            WindowEvent::Focused(true) => {
+                ov.has_received_focus = true;
+            }
             WindowEvent::Focused(false) => {
-                // Allow Alt+Tab to switch windows cleanly without trapping user behind AlwaysOnTop overlay.
-                if !ov.in_modal_dialog && ov.drag == DragMode::None {
+                // Allow Alt+Tab to switch windows cleanly after the overlay has focused.
+                if ov.has_received_focus && !ov.in_modal_dialog && ov.drag == DragMode::None {
                     self.overlay = None;
                 }
             }
@@ -802,15 +812,15 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                     }
                 }
 
-                let ctrl = ov.modifiers.control_key();
-                let shift = ov.modifiers.shift_key();
+                let ctrl = ov.modifiers.control_key() || is_vk_down(VK_CONTROL.0 as i32);
+                let shift = ov.modifiers.shift_key() || is_vk_down(VK_SHIFT.0 as i32);
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match code {
                         KeyCode::Escape => {
                             self.overlay = None; // Drops all screen-sized buffers immediately!
                             return;
                         }
-                        KeyCode::Enter => {
+                        KeyCode::Enter | KeyCode::NumpadEnter => {
                             if ov.copy_selection_to_clipboard().is_ok() {
                                 self.overlay = None;
                                 return;
@@ -967,6 +977,32 @@ impl SnapLiteApp {
             ToolbarAction::Cancel => {
                 self.overlay = None;
             }
+        }
+    }
+}
+
+#[inline]
+fn is_vk_down(vk: i32) -> bool {
+    unsafe { GetKeyState(vk) < 0 }
+}
+
+/// Reliably gives keyboard focus to the newly created overlay window even when
+/// triggered from a background tray/hotkey thread.
+fn force_focus_hwnd(hwnd: HWND) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
         }
     }
 }
