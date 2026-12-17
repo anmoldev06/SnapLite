@@ -43,9 +43,9 @@ When idle in the system tray, SnapLite blocks on Win32 `GetMessageW` at **0% CPU
 
 ## 🚀 Quick Start
 
-1. **Download** `snaplite.exe` from the [Latest Release](https://github.com/anmoldev06/SnapLite/releases).
-2. **Run** `snaplite.exe` (no installer or runtime required; sits silently in your system tray).
-3. **Press `PrintScreen`** to freeze the screen, drag to select a region, annotate, and press `Ctrl+C` or `Enter` to copy.
+1. **Download** `SnapLite-Setup-v0.1.0.exe` from the [Latest Release](https://github.com/anmoldev06/SnapLite/releases).
+2. **Install** and launch SnapLite (per-user installer with optional Windows Startup & Desktop shortcut).
+3. **Press `PrintScreen`** to freeze the screen, drag to select a region, annotate, and press `Enter` or `Ctrl+C` to copy/save.
 
 ---
 
@@ -76,6 +76,8 @@ When idle in the system tray, SnapLite blocks on Win32 `GetMessageW` at **0% CPU
 SnapLite/
 ├── .cargo/config.toml   # Static CRT (+crt-static) for single-file portability
 ├── Cargo.toml           # Release LTO, panic=abort, strip=true
+├── installer/
+│   └── SnapLite.iss     # Inno Setup 6 Windows installer script
 └── src/
     ├── main.rs          # EventLoop (ControlFlow::Wait), overlay lifecycle, input
     ├── capture.rs       # Win32 BitBlt, virtual/monitor bounds, DIBSection surface
