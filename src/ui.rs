@@ -92,7 +92,12 @@ pub fn layout_toolbar(
         ToolKind::ColorPicker,
     ];
 
-    let total_btns = tools.len() + 7;
+    let utility = [
+        (ToolbarAction::Undo, can_undo),
+        (ToolbarAction::Redo, can_redo),
+        (ToolbarAction::QuickSave, true),
+    ];
+    let total_btns = tools.len() + utility.len();
     let palette_w = (PALETTE.len() as i32) * 18 + 8;
     let total_w = 8 + (total_btns as i32) * (BTN_SIZE + BTN_GAP) + palette_w + 8;
 
@@ -154,16 +159,6 @@ pub fn layout_toolbar(
         cx += 18;
     }
     cx += 6;
-
-    let utility = [
-        (ToolbarAction::Undo, can_undo),
-        (ToolbarAction::Redo, can_redo),
-        (ToolbarAction::ToggleTheme, true),
-        (ToolbarAction::QuickSave, true),
-        (ToolbarAction::SaveAs, true),
-        (ToolbarAction::Copy, true),
-        (ToolbarAction::Cancel, true),
-    ];
     for (act, enabled) in utility {
         buttons.push(ToolbarButton {
             rect: RectI {
@@ -378,36 +373,64 @@ fn draw_button_icon(
             draw_disc(surface, cx as f32, cy as f32, 7.0, clip, color);
         }
         ToolbarAction::Tool(ToolKind::Freehand) => {
+            // Tilted pen body + nib
             draw_thick_line(
                 surface,
-                PointI { x: r.x + 7, y: cy + 4 },
-                PointI { x: cx - 1, y: cy - 4 },
+                PointI { x: r.x + 8, y: r.bottom() - 8 },
+                PointI { x: r.right() - 7, y: r.y + 7 },
                 clip,
                 color,
-                1.8,
+                2.2,
             );
             draw_thick_line(
                 surface,
-                PointI { x: cx - 1, y: cy - 4 },
-                PointI { x: r.right() - 7, y: cy + 3 },
+                PointI { x: r.x + 6, y: r.bottom() - 6 },
+                PointI { x: r.x + 9, y: r.bottom() - 9 },
                 clip,
                 color,
-                1.8,
+                1.4,
             );
         }
         ToolbarAction::Tool(ToolKind::Highlight) => {
-            fill_rect_blend(
+            // Marker stroke + underline
+            draw_thick_line(
                 surface,
-                RectI { x: r.x + 6, y: cy - 4, w: r.w - 12, h: 8 },
+                PointI { x: r.x + 7, y: r.bottom() - 10 },
+                PointI { x: r.right() - 7, y: r.y + 7 },
                 clip,
                 color,
+                4.0,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 6, y: r.bottom() - 6 },
+                PointI { x: r.right() - 6, y: r.bottom() - 6 },
+                clip,
+                color,
+                1.6,
             );
         }
         ToolbarAction::Tool(ToolKind::Text) => {
-            draw_gdi_text(surface, r, "T", color, 15, true, true);
+            // Crisp vector 'T'
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 7, y: r.y + 7 },
+                PointI { x: r.right() - 7, y: r.y + 7 },
+                clip,
+                color,
+                2.0,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: cx, y: r.y + 7 },
+                PointI { x: cx, y: r.bottom() - 7 },
+                clip,
+                color,
+                2.0,
+            );
         }
         ToolbarAction::Tool(ToolKind::Number) => {
-            draw_disc_ring(surface, cx as f32, cy as f32, 8.0, 1.4, clip, color);
+            draw_disc_ring(surface, cx as f32, cy as f32, 8.0, 1.5, clip, color);
             draw_gdi_text(surface, r, "1", color, 12, true, true);
         }
         ToolbarAction::Tool(ToolKind::Blur) => {
@@ -418,28 +441,112 @@ fn draw_button_icon(
             }
         }
         ToolbarAction::Tool(ToolKind::ColorPicker) => {
-            draw_gdi_text(surface, r, "◆", color, 13, true, true);
+            // Eyedropper pipette: bulb + collar + tube + tip
+            draw_disc(surface, (r.right() - 8) as f32, (r.y + 8) as f32, 2.8, clip, color);
+            draw_thick_line(
+                surface,
+                PointI { x: r.right() - 12, y: r.y + 8 },
+                PointI { x: r.right() - 8, y: r.y + 12 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 7, y: r.bottom() - 7 },
+                PointI { x: r.right() - 10, y: r.y + 10 },
+                clip,
+                color,
+                2.0,
+            );
         }
         ToolbarAction::Undo => {
-            draw_gdi_text(surface, r, "↶", color, 16, true, true);
+            // Vector curved undo arrow pointing left
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 7, y: cy - 2 },
+                PointI { x: r.right() - 8, y: cy - 2 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.right() - 8, y: cy - 2 },
+                PointI { x: r.right() - 8, y: cy + 5 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 7, y: cy - 2 },
+                PointI { x: r.x + 12, y: cy - 7 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 7, y: cy - 2 },
+                PointI { x: r.x + 12, y: cy + 3 },
+                clip,
+                color,
+                1.8,
+            );
         }
         ToolbarAction::Redo => {
-            draw_gdi_text(surface, r, "↷", color, 16, true, true);
-        }
-        ToolbarAction::ToggleTheme => {
-            draw_disc_ring(surface, cx as f32, cy as f32, 6.0, 1.6, clip, color);
+            // Vector curved redo arrow pointing right
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 8, y: cy - 2 },
+                PointI { x: r.right() - 7, y: cy - 2 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.x + 8, y: cy - 2 },
+                PointI { x: r.x + 8, y: cy + 5 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.right() - 7, y: cy - 2 },
+                PointI { x: r.right() - 12, y: cy - 7 },
+                clip,
+                color,
+                1.8,
+            );
+            draw_thick_line(
+                surface,
+                PointI { x: r.right() - 7, y: cy - 2 },
+                PointI { x: r.right() - 12, y: cy + 3 },
+                clip,
+                color,
+                1.8,
+            );
         }
         ToolbarAction::QuickSave => {
-            draw_gdi_text(surface, r, "S", color, 13, true, true);
-        }
-        ToolbarAction::SaveAs => {
-            draw_gdi_text(surface, r, "S+", color, 12, true, true);
-        }
-        ToolbarAction::Copy => {
-            draw_gdi_text(surface, r, "✓", color, 14, true, true);
-        }
-        ToolbarAction::Cancel => {
-            draw_gdi_text(surface, r, "✕", color, 13, true, true);
+            // Classic floppy-disk save icon
+            let box_r = r.inflate(-6);
+            stroke_rect(surface, box_r, clip, color, 2);
+            fill_rect_blend(
+                surface,
+                RectI { x: box_r.x + 4, y: box_r.y + 2, w: box_r.w - 8, h: 4 },
+                clip,
+                color,
+            );
+            stroke_rect(
+                surface,
+                RectI { x: box_r.x + 4, y: box_r.bottom() - 6, w: box_r.w - 8, h: 5 },
+                clip,
+                color,
+                1,
+            );
         }
         _ => {}
     }

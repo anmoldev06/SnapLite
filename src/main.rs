@@ -437,6 +437,26 @@ impl SnapLiteApp {
             let _ = proxy.send_event(AppCommand::SaveCompleted(res));
         });
     }
+
+    /// Confirms capture: copies selection to clipboard AND saves to auto_save_dir asynchronously.
+    fn confirm_copy_and_save(&mut self) {
+        let Some(ov) = self.overlay.as_mut() else {
+            return;
+        };
+        ov.commit_text_draft();
+        let Some((bgra, w, h)) = ov.export_selection_bgra() else {
+            return;
+        };
+        let _ = clipboard::copy_bgra_image(&bgra, w, h);
+        let path = storage::auto_save_path(&self.config.auto_save_dir, self.config.default_format);
+        let fmt = self.config.default_format;
+        let quality = self.config.jpg_quality;
+        let proxy = self.proxy.clone();
+        storage::save_bgra_async(bgra, w as u32, h as u32, path, fmt, quality, move |res| {
+            let _ = proxy.send_event(AppCommand::SaveCompleted(res));
+        });
+        self.overlay = None;
+    }
 }
 
 impl ApplicationHandler<AppCommand> for SnapLiteApp {
@@ -820,10 +840,8 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                             return;
                         }
                         KeyCode::Enter | KeyCode::NumpadEnter => {
-                            if ov.copy_selection_to_clipboard().is_ok() {
-                                self.overlay = None;
-                                return;
-                            }
+                            self.confirm_copy_and_save();
+                            return;
                         }
                         KeyCode::KeyC if ctrl && shift => {
                             if let Some(path) = ov.last_saved_path.clone() {
@@ -970,12 +988,7 @@ impl SnapLiteApp {
                 }
             }
             ToolbarAction::Copy => {
-                if let Some(ov) = self.overlay.as_mut() {
-                    ov.commit_text_draft();
-                    if ov.copy_selection_to_clipboard().is_ok() {
-                        self.overlay = None;
-                    }
-                }
+                self.confirm_copy_and_save();
             }
             ToolbarAction::Cancel => {
                 self.overlay = None;
