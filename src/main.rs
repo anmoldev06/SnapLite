@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -74,6 +74,7 @@ struct OverlaySession {
     active_tool: ToolKind,
     active_color: Color,
     thickness: f32,
+    blur_radius: i32,
     annotations: AnnotationStack,
     live_preview: Option<Annotation>,
     text_draft: Option<TextDraft>,
@@ -181,6 +182,7 @@ impl OverlaySession {
             active_tool: ToolKind::Arrow,
             active_color: PALETTE[0],
             thickness: 3.0,
+            blur_radius: 10,
             annotations: AnnotationStack::new(),
             live_preview: None,
             text_draft: None,
@@ -210,7 +212,7 @@ impl OverlaySession {
     }
 
     /// Renders the composed frame onto `compose_surface` and blits to the overlay HWND.
-    fn render(&mut self, cfg: &Config) {
+    fn render(&mut self) {
         let full = RectI {
             x: 0,
             y: 0,
@@ -219,7 +221,7 @@ impl OverlaySession {
         };
         self.compose_surface.copy_from(&self.raw_capture);
 
-        let palette = theme_palette(cfg.theme);
+        let palette = theme_palette();
 
         // Render committed annotations + live preview inside/over capture.
         let draft_ann = self.text_draft.as_ref().map(|d| Annotation {
@@ -465,21 +467,6 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppCommand) {
         match event {
             AppCommand::StartCapture(mode) => self.start_capture(event_loop, mode),
-            AppCommand::StartDelayedCapture(secs) => {
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(secs as u64));
-                    let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Region));
-                });
-            }
-            AppCommand::ToggleTheme => {
-                self.config.theme = self.config.theme.toggle();
-                self.config.save();
-                if let Some(ov) = self.overlay.as_mut() {
-                    ov.needs_redraw = true;
-                    ov.window.request_redraw();
-                }
-            }
             AppCommand::OpenSaveFolder => {
                 open_folder_in_explorer(&self.config.auto_save_dir);
             }
@@ -527,7 +514,7 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                ov.render(&self.config);
+                ov.render();
             }
             WindowEvent::ModifiersChanged(mods) => {
                 ov.modifiers = mods.state();
@@ -738,7 +725,7 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                                 },
                                 ToolKind::Blur => AnnotationData::Blur {
                                     rect: RectI::from_points(pt.x, pt.y, pt.x, pt.y),
-                                    radius: 8,
+                                    radius: ov.blur_radius,
                                 },
                                 _ => return,
                             };
@@ -788,6 +775,22 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                     ov.drag = DragMode::None;
                     ov.needs_redraw = true;
                     ov.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if ov.active_tool == ToolKind::Blur {
+                    let step = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => {
+                            if y > 0.0 { 2 } else if y < 0.0 { -2 } else { 0 }
+                        }
+                        MouseScrollDelta::PixelDelta(pos) => {
+                            if pos.y > 0.0 { 2 } else if pos.y < 0.0 { -2 } else { 0 }
+                        }
+                    };
+                    if step != 0 {
+                        ov.blur_radius = (ov.blur_radius + step).clamp(4, 24);
+                        ov.show_toast(format!("Blur strength: {}", ov.blur_radius));
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -908,12 +911,19 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                         KeyCode::KeyH if !ctrl => ov.active_tool = ToolKind::Highlight,
                         KeyCode::KeyT if !ctrl => ov.active_tool = ToolKind::Text,
                         KeyCode::KeyN if !ctrl => ov.active_tool = ToolKind::Number,
-                        KeyCode::KeyB if !ctrl => ov.active_tool = ToolKind::Blur,
-                        KeyCode::KeyK if !ctrl => ov.active_tool = ToolKind::ColorPicker,
-                        KeyCode::KeyD if !ctrl => {
-                            self.config.theme = self.config.theme.toggle();
-                            self.config.save();
+                        KeyCode::KeyB if !ctrl => {
+                            ov.active_tool = ToolKind::Blur;
+                            ov.show_toast(format!("Blur tool active (strength: {})", ov.blur_radius));
                         }
+                        KeyCode::BracketLeft | KeyCode::Minus if !ctrl && ov.active_tool == ToolKind::Blur => {
+                            ov.blur_radius = (ov.blur_radius - 2).clamp(4, 24);
+                            ov.show_toast(format!("Blur strength: {}", ov.blur_radius));
+                        }
+                        KeyCode::BracketRight | KeyCode::Equal if !ctrl && ov.active_tool == ToolKind::Blur => {
+                            ov.blur_radius = (ov.blur_radius + 2).clamp(4, 24);
+                            ov.show_toast(format!("Blur strength: {}", ov.blur_radius));
+                        }
+                        KeyCode::KeyK if !ctrl => ov.active_tool = ToolKind::ColorPicker,
                         _ => {}
                     }
                     if let Some(ov) = self.overlay.as_mut() {
@@ -934,6 +944,9 @@ impl SnapLiteApp {
                 if let Some(ov) = self.overlay.as_mut() {
                     ov.commit_text_draft();
                     ov.active_tool = t;
+                    if t == ToolKind::Blur {
+                        ov.show_toast(format!("Blur tool active (strength: {})", ov.blur_radius));
+                    }
                     ov.needs_redraw = true;
                     ov.window.request_redraw();
                 }
@@ -959,40 +972,7 @@ impl SnapLiteApp {
                     ov.window.request_redraw();
                 }
             }
-            ToolbarAction::ToggleTheme => {
-                self.config.theme = self.config.theme.toggle();
-                self.config.save();
-                if let Some(ov) = self.overlay.as_mut() {
-                    ov.needs_redraw = true;
-                    ov.window.request_redraw();
-                }
-            }
             ToolbarAction::QuickSave => self.trigger_quick_save(None),
-            ToolbarAction::SaveAs => {
-                if let Some(ov) = self.overlay.as_mut() {
-                    let hwnd = ov.hwnd;
-                    ov.in_modal_dialog = true;
-                    ov.window.set_window_level(WindowLevel::Normal);
-                    let picked = storage::pick_save_path(
-                        hwnd,
-                        &self.config.auto_save_dir,
-                        self.config.default_format,
-                    );
-                    if let Some(ov) = self.overlay.as_mut() {
-                        ov.in_modal_dialog = false;
-                        ov.window.set_window_level(WindowLevel::AlwaysOnTop);
-                    }
-                    if let Some((path, fmt)) = picked {
-                        self.trigger_quick_save(Some((path, fmt)));
-                    }
-                }
-            }
-            ToolbarAction::Copy => {
-                self.confirm_copy_and_save();
-            }
-            ToolbarAction::Cancel => {
-                self.overlay = None;
-            }
         }
     }
 }
@@ -1049,7 +1029,7 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
-    start_tray_and_hotkeys(proxy.clone(), config.delay_seconds);
+    start_tray_and_hotkeys(proxy.clone());
 
     let mut app = SnapLiteApp {
         config,

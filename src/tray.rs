@@ -11,7 +11,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SNAPSHOT,
+    MOD_NOREPEAT, VK_CONTROL, VK_MENU, VK_SNAPSHOT,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
@@ -39,8 +39,6 @@ pub enum CaptureMode {
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     StartCapture(CaptureMode),
-    StartDelayedCapture(u32),
-    ToggleTheme,
     OpenSaveFolder,
     SaveCompleted(Result<PathBuf, String>),
     Exit,
@@ -51,18 +49,14 @@ const WM_TRAY_ICON: u32 = WM_APP + 1;
 const HK_REGION: i32 = 1;
 const HK_FULLSCREEN: i32 = 2;
 const HK_WINDOW: i32 = 3;
-const HK_DELAYED: i32 = 4;
 
 const CMD_REGION: usize = 1001;
 const CMD_FULLSCREEN: usize = 1002;
 const CMD_WINDOW: usize = 1003;
-const CMD_DELAYED: usize = 1004;
-const CMD_THEME: usize = 1005;
 const CMD_OPEN_FOLDER: usize = 1006;
 const CMD_EXIT: usize = 1007;
 
 static PROXY: OnceLock<EventLoopProxy<AppCommand>> = OnceLock::new();
-static DELAY_SECS: OnceLock<u32> = OnceLock::new();
 static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
@@ -77,9 +71,8 @@ fn try_acquire_hotkey_debounce() -> bool {
         .is_ok()
 }
 
-pub fn start_tray_and_hotkeys(proxy: EventLoopProxy<AppCommand>, delay_seconds: u32) {
+pub fn start_tray_and_hotkeys(proxy: EventLoopProxy<AppCommand>) {
     let _ = PROXY.set(proxy);
-    let _ = DELAY_SECS.set(delay_seconds);
 
     std::thread::Builder::new()
         .name("snaplite-hotkey-tray".into())
@@ -157,12 +150,6 @@ unsafe fn run_win32_tray_loop() {
         HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_NOREPEAT.0),
         VK_SNAPSHOT.0 as u32,
     );
-    let _ = RegisterHotKey(
-        hwnd,
-        HK_DELAYED,
-        HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_SHIFT.0 | MOD_NOREPEAT.0),
-        VK_SNAPSHOT.0 as u32,
-    );
 
     let ll_hook: Option<HHOOK> =
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hinst, 0).ok();
@@ -202,7 +189,6 @@ unsafe fn run_win32_tray_loop() {
     let _ = UnregisterHotKey(hwnd, HK_REGION);
     let _ = UnregisterHotKey(hwnd, HK_FULLSCREEN);
     let _ = UnregisterHotKey(hwnd, HK_WINDOW);
-    let _ = UnregisterHotKey(hwnd, HK_DELAYED);
 }
 
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -211,13 +197,9 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         if kb.vkCode == VK_SNAPSHOT.0 as u32 {
             if try_acquire_hotkey_debounce() {
                 let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
-                let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
                 let alt = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
                 if let Some(proxy) = PROXY.get() {
-                    if ctrl && shift {
-                        let d = *DELAY_SECS.get().unwrap_or(&3);
-                        let _ = proxy.send_event(AppCommand::StartDelayedCapture(d));
-                    } else if ctrl {
+                    if ctrl {
                         let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::Fullscreen));
                     } else if alt {
                         let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::ActiveWindow));
@@ -252,10 +234,6 @@ unsafe extern "system" fn tray_wnd_proc(
                         HK_WINDOW => {
                             let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::ActiveWindow));
                         }
-                        HK_DELAYED => {
-                            let d = *DELAY_SECS.get().unwrap_or(&3);
-                            let _ = proxy.send_event(AppCommand::StartDelayedCapture(d));
-                        }
                         _ => {}
                     }
                 }
@@ -285,13 +263,6 @@ unsafe extern "system" fn tray_wnd_proc(
                     }
                     CMD_WINDOW => {
                         let _ = proxy.send_event(AppCommand::StartCapture(CaptureMode::ActiveWindow));
-                    }
-                    CMD_DELAYED => {
-                        let d = *DELAY_SECS.get().unwrap_or(&3);
-                        let _ = proxy.send_event(AppCommand::StartDelayedCapture(d));
-                    }
-                    CMD_THEME => {
-                        let _ = proxy.send_event(AppCommand::ToggleTheme);
                     }
                     CMD_OPEN_FOLDER => {
                         let _ = proxy.send_event(AppCommand::OpenSaveFolder);
@@ -335,9 +306,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     add(CMD_REGION, "Capture Region\tPrintScreen");
     add(CMD_FULLSCREEN, "Capture Fullscreen\tCtrl+PrintScreen");
     add(CMD_WINDOW, "Capture Active Window\tAlt+PrintScreen");
-    add(CMD_DELAYED, "Delayed Capture (3s)\tCtrl+Shift+PrintScreen");
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    add(CMD_THEME, "Toggle Dark / Light Theme");
     add(CMD_OPEN_FOLDER, "Open Auto-Save Folder");
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     add(CMD_EXIT, "Exit SnapLite");

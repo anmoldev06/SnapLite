@@ -1,4 +1,4 @@
-//! Minimal modern Dark/Light UI: selection overlay, resize handles, floating compact
+//! Minimal modern Light UI: selection overlay, resize handles, floating compact
 //! toolbar with procedural crisp icons, Smart Color Picker loupe, and toast notifications.
 
 use crate::annotations::{
@@ -6,7 +6,6 @@ use crate::annotations::{
     Color, PointI, ToolKind, PALETTE,
 };
 use crate::capture::{DibSurface, RectI};
-use crate::config::ThemeMode;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
@@ -19,26 +18,15 @@ pub struct ThemePalette {
     pub accent: Color,
 }
 
-pub fn theme_palette(mode: ThemeMode) -> ThemePalette {
-    match mode {
-        ThemeMode::Dark => ThemePalette {
-            bg: Color::rgba(26, 27, 32, 240),
-            bg_hover: Color::rgba(48, 50, 58, 245),
-            bg_active: Color::rgba(74, 139, 255, 255),
-            border: Color::rgba(68, 71, 82, 255),
-            text: Color::rgb(242, 244, 248),
-            muted: Color::rgb(154, 160, 172),
-            accent: Color::rgb(74, 139, 255),
-        },
-        ThemeMode::Light => ThemePalette {
-            bg: Color::rgba(255, 255, 255, 250),
-            bg_hover: Color::rgba(235, 239, 246, 255),
-            bg_active: Color::rgba(46, 114, 245, 255),
-            border: Color::rgba(214, 219, 230, 255),
-            text: Color::rgb(26, 30, 38),
-            muted: Color::rgb(112, 120, 136),
-            accent: Color::rgb(46, 114, 245),
-        },
+pub fn theme_palette() -> ThemePalette {
+    ThemePalette {
+        bg: Color::rgba(255, 255, 255, 250),
+        bg_hover: Color::rgba(235, 239, 246, 255),
+        bg_active: Color::rgba(46, 114, 245, 255),
+        border: Color::rgba(214, 219, 230, 255),
+        text: Color::rgb(26, 30, 38),
+        muted: Color::rgb(112, 120, 136),
+        accent: Color::rgb(46, 114, 245),
     }
 }
 
@@ -49,11 +37,7 @@ pub enum ToolbarAction {
     Color(Color),
     Undo,
     Redo,
-    Copy,
     QuickSave,
-    SaveAs,
-    ToggleTheme,
-    Cancel,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -434,9 +418,27 @@ fn draw_button_icon(
             draw_gdi_text(surface, r, "1", color, 12, true, true);
         }
         ToolbarAction::Tool(ToolKind::Blur) => {
-            for dy in [-4, 0, 4] {
-                for dx in [-4, 0, 4] {
-                    draw_disc(surface, (cx + dx) as f32, (cy + dy) as f32, 1.4, clip, color);
+            // Crisp 4x4 checkerboard / pixelate-blur grid inside frame
+            let box_r = r.inflate(-6);
+            stroke_rect(surface, box_r, clip, color, 1);
+            let cell = 3;
+            let start_x = box_r.x + 2;
+            let start_y = box_r.y + 2;
+            for row in 0..4 {
+                for col in 0..4 {
+                    if (row + col) % 2 == 0 {
+                        fill_rect_blend(
+                            surface,
+                            RectI {
+                                x: start_x + col * cell,
+                                y: start_y + row * cell,
+                                w: cell,
+                                h: cell,
+                            },
+                            clip,
+                            color,
+                        );
+                    }
                 }
             }
         }
@@ -548,7 +550,7 @@ fn draw_button_icon(
                 1,
             );
         }
-        _ => {}
+        ToolbarAction::Color(_) | ToolbarAction::Tool(ToolKind::Select) => {}
     }
 }
 
