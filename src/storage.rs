@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OPENFILENAMEW,
@@ -30,6 +31,7 @@ pub fn auto_save_path(dir: &Path, fmt: ImageFormat) -> PathBuf {
 
 /// Opens the native Windows Save As dialog. `comdlg32.dll` is only initialized when called.
 pub fn pick_save_path(owner: HWND, default_dir: &Path, default_fmt: ImageFormat) -> Option<(PathBuf, ImageFormat)> {
+    let _ = fs::create_dir_all(default_dir);
     let default_name = auto_save_path(default_dir, default_fmt);
     let mut file_buf = [0u16; 520];
     let initial: Vec<u16> = default_name
@@ -75,7 +77,14 @@ pub fn pick_save_path(owner: HWND, default_dir: &Path, default_fmt: ImageFormat)
         ..Default::default()
     };
 
-    let ok = unsafe { GetSaveFileNameW(&mut ofn).as_bool() };
+    let ok = unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let res = GetSaveFileNameW(&mut ofn).as_bool();
+        if com_hr.is_ok() {
+            CoUninitialize();
+        }
+        res
+    };
     if !ok {
         return None;
     }
@@ -155,4 +164,26 @@ fn save_bgra_sync(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_bgra_sync_writes_png_jpg_and_webp() {
+        let dir = std::env::temp_dir().join("snaplite_storage_test");
+        let _ = fs::create_dir_all(&dir);
+        let pixels = vec![0xFF4A_8BFFu32; 16 * 16];
+
+        for fmt in [ImageFormat::Png, ImageFormat::Jpg, ImageFormat::Webp] {
+            let path = dir.join(format!("test.{}", fmt.extension()));
+            let _ = fs::remove_file(&path);
+            save_bgra_sync(&pixels, 16, 16, &path, fmt, 90).expect("save failed");
+            let meta = fs::metadata(&path).expect("saved file missing");
+            assert!(meta.len() > 0, "empty file for {:?}", fmt);
+            let _ = fs::remove_file(&path);
+        }
+        let _ = fs::remove_dir(&dir);
+    }
 }

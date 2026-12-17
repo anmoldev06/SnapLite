@@ -464,16 +464,15 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                 open_folder_in_explorer(&self.config.auto_save_dir);
             }
             AppCommand::SaveCompleted(res) => {
-                if let Some(ov) = self.overlay.as_mut() {
-                    match res {
-                        Ok(p) => {
-                            ov.last_saved_path = Some(p.clone());
-                            ov.show_toast(format!(
-                                "Saved: {}",
-                                p.file_name().unwrap_or_default().to_string_lossy()
-                            ));
+                match res {
+                    Ok(_p) => {
+                        // Close overlay on successful save so user returns to desktop cleanly.
+                        self.overlay = None;
+                    }
+                    Err(e) => {
+                        if let Some(ov) = self.overlay.as_mut() {
+                            ov.show_toast(format!("Save failed: {e}"));
                         }
-                        Err(e) => ov.show_toast(format!("Save failed: {e}")),
                     }
                 }
             }
@@ -848,6 +847,7 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                         KeyCode::KeyS if ctrl && shift => {
                             let hwnd = ov.hwnd;
                             ov.in_modal_dialog = true;
+                            ov.window.set_window_level(WindowLevel::Normal);
                             let picked = storage::pick_save_path(
                                 hwnd,
                                 &self.config.auto_save_dir,
@@ -855,6 +855,7 @@ impl ApplicationHandler<AppCommand> for SnapLiteApp {
                             );
                             if let Some(ov) = self.overlay.as_mut() {
                                 ov.in_modal_dialog = false;
+                                ov.window.set_window_level(WindowLevel::AlwaysOnTop);
                             }
                             if let Some((path, fmt)) = picked {
                                 self.trigger_quick_save(Some((path, fmt)));
@@ -953,6 +954,7 @@ impl SnapLiteApp {
                 if let Some(ov) = self.overlay.as_mut() {
                     let hwnd = ov.hwnd;
                     ov.in_modal_dialog = true;
+                    ov.window.set_window_level(WindowLevel::Normal);
                     let picked = storage::pick_save_path(
                         hwnd,
                         &self.config.auto_save_dir,
@@ -960,6 +962,7 @@ impl SnapLiteApp {
                     );
                     if let Some(ov) = self.overlay.as_mut() {
                         ov.in_modal_dialog = false;
+                        ov.window.set_window_level(WindowLevel::AlwaysOnTop);
                     }
                     if let Some((path, fmt)) = picked {
                         self.trigger_quick_save(Some((path, fmt)));
